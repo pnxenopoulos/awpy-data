@@ -36,7 +36,7 @@ only what it needs:
 
 | Artifact | Contents |
 | --- | --- |
-| `images.zip` | `radars/<map>.png` — one radar image per map (room for other image sets alongside) |
+| `images.zip` | `radars/<map>.png` per map, plus `radars/<map>_lower.png` for multi-level maps (Nuke, Vertigo, Train) |
 | `navs.zip` | `<map>.nav` — raw nav-mesh bytes, flat |
 | `geometry.zip` | `<map>.mesh` — decimated collision geometry for line-of-sight (Awpy `AWMH` format), flat |
 | `map_data.json` | Per-map world→radar transform (`pos_x`, `pos_y`, `scale`, `rotate`, `zoom`, …) — the one canonical copy, at the release root |
@@ -344,15 +344,18 @@ material tags (so `geometry.zip` is validated end to end), the Source2Viewer-CLI
 flags, and that maps come from `game/csgo/maps/*.vpk`. Still `TODO(verify)` in
 `scripts/lib.py`:
 
-- **Radar & overview VPK paths** — the exact internal locations of the radar
+- **Radar & overview VPK paths** — The exact internal locations of the radar
   `.vtex_c` (`RADAR_VTEX`), the overview KV (`OVERVIEW_TXT`), and the nav
   (`NAV_FILE`) need a real run to confirm.
-- **Multi-level maps** — Nuke/Vertigo have a second (lower) radar; only the main
-  one is extracted so far. `map_data.json` passes through `verticalsections` so
-  the split is recoverable.
-- **Overview format** — the parser assumes legacy KV1; add a branch if CS2 emits KV3.
-- **Axis signs** — the mesh is Hammer units, Z-up (matches demo space), but
-  verify X/Y signs against a known landmark before trusting LOS.
+- **Multi-level maps** — Some maps ship a second `<map>_lower.png`
+  radar. `map_data.json` passes through
+  `verticalsections` (the altitude bands that select which image to show); the
+  world→pixel transform is shared between the two images.
+- **Overview format** — The parser assumes legacy KV1; add a branch if CS2 emits KV3.
+- **Axis signs** — Meshes are in Hammer units, Z-up, with X/Y aligned
+  to demo world coords directly (no flip). Verified against known de_inferno
+  sightlines — a clear and an occluded pair to the same target both resolved
+  correctly.
 
 ## Licensing
 

@@ -108,6 +108,8 @@ def extracted_maps() -> list[str]:
     for sub, ext in (("radars", ".png"), ("overviews", ".txt"),
                      ("nav", ".nav"), ("geometry", ".glb")):
         for p in (lib.EXTRACTED / sub).glob(f"*{ext}"):
+            if p.stem.endswith("_lower"):
+                continue  # a lower-level radar belongs to its base map
             names.add(p.stem)
     return sorted(names)
 
@@ -128,6 +130,9 @@ def build(maps: list[str] | None = None) -> dict:
 
         if radar.exists():
             shutil.copy(radar, lib.BUILD / "radars" / f"{m}.png")
+        radar_lower = lib.EXTRACTED / "radars" / f"{m}_lower.png"
+        if radar_lower.exists():  # multi-level maps (Nuke, Vertigo, Train)
+            shutil.copy(radar_lower, lib.BUILD / "radars" / f"{m}_lower.png")
         if nav.exists():
             shutil.copy(nav, lib.BUILD / "nav" / f"{m}.nav")
         if overview.exists():

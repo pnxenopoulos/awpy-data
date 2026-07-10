@@ -82,8 +82,13 @@ def package(version: str | None = None) -> str:
     lib.DIST.mkdir(parents=True, exist_ok=True)
 
     radars = sorted((lib.BUILD / "radars").glob("*.png"))
+    # <map>_lower.png is a second radar for the same map (Nuke/Vertigo/Train),
+    # not its own map, so it's shipped but not counted as a map.
+    base_radars = [p for p in radars if not p.stem.endswith("_lower")]
     navs = sorted((lib.BUILD / "nav").glob("*.nav"))
     meshes = sorted((lib.BUILD / "geometry").glob("*.mesh"))
+    # The map roster is the union of map names across asset types.
+    maps = sorted({p.stem for p in base_radars + navs + meshes})
     map_data = lib.BUILD / "map_data.json"
 
     # images.zip: per-map image sets. radars/ today; the flat top level leaves
@@ -113,11 +118,8 @@ def package(version: str | None = None) -> str:
         "version_time": versions["version_time"],
         "buildid": versions["buildid"],  # Steam depot build (null on local runs)
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "maps": sorted({p.stem for p in radars + navs + meshes}),
+        "maps": maps,
         "artifacts": artifacts,
-        "map_count": len(radars),
-        "nav_count": len(navs),
-        "mesh_count": len(meshes),
     }
     (lib.DIST / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
 

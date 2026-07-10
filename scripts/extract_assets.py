@@ -5,6 +5,7 @@ preview/menu scenes) and, for each, extracts into a flat layout under EXTRACTED:
 
     extracted/geometry/<map>.glb   collision mesh (glTF, materials kept)
     extracted/radars/<map>.png     radar image (decompiled from .vtex_c)
+    extracted/radars/<map>_lower.png  lower-level radar (Nuke/Vertigo/Train only)
     extracted/overviews/<map>.txt  KV overview (pos_x/pos_y/scale)
     extracted/nav/<map>.nav        raw nav-mesh bytes
 
@@ -65,21 +66,28 @@ def _harvest(outdir: Path, exts: set[str], map_name: str) -> Path | None:
 
 def _extract_one(tool: Path, vpk: Path, internal: str, kind: str, map_name: str,
                  exts: set[str], dst_dir: Path, out_ext: str, *,
-                 decompile: bool, extra: list[str] | None = None) -> bool:
+                 decompile: bool, extra: list[str] | None = None,
+                 optional: bool = False) -> bool:
+    """Extract one asset. ``optional`` assets (e.g. the lower-level radar most
+    maps don't have) fail quietly instead of logging a missing-file warning."""
     if not vpk.exists():
-        lib.log(f"{kind}: missing VPK {vpk} for {map_name}")
+        if not optional:
+            lib.log(f"{kind}: missing VPK {vpk} for {map_name}")
         return False
-    tmp = lib.EXTRACTED / "_tmp" / kind / map_name
+    tmp = lib.EXTRACTED / "_tmp" / kind / f"{map_name}{out_ext}"
     if tmp.exists():
         shutil.rmtree(tmp)
     try:
         _s2v(tool, vpk, internal, tmp, decompile=decompile, extra=extra)
     except subprocess.CalledProcessError:
-        lib.log(f"{kind}: Source2Viewer-CLI failed for {map_name}")
+        if not optional:
+            lib.log(f"{kind}: Source2Viewer-CLI failed for {map_name}")
         return False
     found = _harvest(tmp, exts, map_name)
     if not found:
-        lib.log(f"{kind}: nothing produced for {map_name} (check path {internal!r})")
+        if not optional:
+            lib.log(f"{kind}: nothing produced for {map_name} (check path {internal!r})")
+        shutil.rmtree(tmp, ignore_errors=True)
         return False
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst = dst_dir / f"{map_name}{out_ext}"
@@ -104,6 +112,13 @@ def extract(cs2: Path, maps: list[str]) -> dict[str, dict[str, bool]]:
             "radar": _extract_one(
                 tool, pak, lib.RADAR_VTEX.format(map=m), "radars", m,
                 {".png"}, lib.EXTRACTED / "radars", ".png", decompile=True,
+            ),
+            # Lower-level radar: only Nuke/Vertigo/Train have one; optional=True
+            # keeps the other ~30 maps from logging a "nothing produced" warning.
+            "radar_lower": _extract_one(
+                tool, pak, lib.RADAR_LOWER_VTEX.format(map=m), "radars", m,
+                {".png"}, lib.EXTRACTED / "radars", "_lower.png",
+                decompile=True, optional=True,
             ),
             "overview": _extract_one(
                 tool, pak, lib.OVERVIEW_TXT.format(map=m), "overviews", m,

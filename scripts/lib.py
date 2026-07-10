@@ -46,6 +46,7 @@ def MAP_VPK(m: str) -> Path:            # per-map archive (holds the nav mesh)
 # Internal paths *inside* the VPKs, formatted per map with ``.format(map=...)``.
 # TODO(verify): confirm these against a real install (see README "Open questions").
 RADAR_VTEX = "panorama/images/overheadmaps/{map}_radar_psd.vtex_c"  # -> decompile to .png
+RADAR_LOWER_VTEX = "panorama/images/overheadmaps/{map}_lower_radar_psd.vtex_c"  # lower level (Nuke/Vertigo/Train)
 OVERVIEW_TXT = "resource/overviews/{map}.txt"                        # KV1 -> map_data
 NAV_FILE = "maps/{map}.nav"                                          # raw nav bytes
 WORLD_PHYS = "maps/{map}/world_physics.vmdl_c"                       # -> glTF -> .mesh
