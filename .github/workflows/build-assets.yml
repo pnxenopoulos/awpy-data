@@ -1,4 +1,4 @@
-name: Build map assets
+name: Build awpy-data
 
 # Builds the CS2 map asset bundle (radar images, nav meshes, map_data) and
 # publishes a GitHub Release pinned to the game's ClientVersion (steam.inf).
