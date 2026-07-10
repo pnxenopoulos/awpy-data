@@ -1,0 +1,9 @@
+# Work tree (downloaded game files, extracted assets, build output, release bundles)
+.work/
+
+# Downloaded external tools
+tools/
+
+# Python
+__pycache__/
+*.pyc

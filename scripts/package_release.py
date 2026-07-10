@@ -1,0 +1,141 @@
+"""Bundle the built artifacts into per-type zips plus a manifest.
+
+Produces, under DIST (matching the original Awpy's R2 layout of one zip per
+asset type, so consumers download only what they need):
+
+    dist/images.zip     # radars/<map>.png
+    dist/navs.zip       # <map>.nav
+    dist/geometry.zip   # <map>.mesh
+    dist/map_data.json  # the one canonical coordinate table, at the root
+    dist/manifest.json  # version identifiers + per-file sha256 + map list
+
+Releases are pinned to the game's **ClientVersion** (from steam.inf), with the
+engine **SourceRevision** and the Steam **buildid** also recorded in the manifest.
+ClientVersion is chosen as the release key because it is always readable from an
+install (no steamcmd needed) and is the human-facing game version. Override the
+key with --version.
+
+    python3 scripts/package_release.py --version 2000873
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import zipfile
+from pathlib import Path
+
+import lib
+
+
+def gather_versions() -> dict[str, str | None]:
+    """Collect every version identifier for the manifest.
+
+    ClientVersion/ServerVersion/PatchVersion/SourceRevision come from the
+    install's steam.inf; buildid comes from CI ($LATEST_PATCH_ID, the value the
+    pre-download gate read from steamcmd). Any that can't be resolved are null.
+    """
+    import game_version
+    versions: dict[str, str | None] = {
+        "client_version": None,
+        "server_version": None,
+        "patch_version": None,
+        "source_revision": None,
+        "version_date": None,
+        "version_time": None,
+        "buildid": os.environ.get("LATEST_PATCH_ID"),
+    }
+    try:
+        versions.update(game_version.versions_from_install(lib.cs2_root()))
+    except SystemExit:
+        lib.log("package: no steam.inf found; version fields will be null")
+    return versions
+
+
+def resolve_key(versions: dict[str, str | None], override: str | None) -> str:
+    """The value the release is pinned to: --version, else ClientVersion, else buildid."""
+    return override or versions.get("client_version") or versions.get("buildid") or "unknown"
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _zip(dst: Path, members: list[tuple[Path, str]]) -> None:
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+        for path, arcname in members:
+            z.write(path, arcname)
+
+
+def package(version: str | None = None) -> str:
+    versions = gather_versions()
+    key = resolve_key(versions, version)
+    if not lib.BUILD.exists():
+        raise SystemExit("no build/ tree; run build_map_data.py first")
+    lib.DIST.mkdir(parents=True, exist_ok=True)
+
+    radars = sorted((lib.BUILD / "radars").glob("*.png"))
+    navs = sorted((lib.BUILD / "nav").glob("*.nav"))
+    meshes = sorted((lib.BUILD / "geometry").glob("*.mesh"))
+    map_data = lib.BUILD / "map_data.json"
+
+    # images.zip: per-map image sets. radars/ today; the flat top level leaves
+    # room for other image kinds (e.g. lower-level radars) as sibling folders.
+    _zip(lib.DIST / "images.zip", [(p, f"radars/{p.name}") for p in radars])
+
+    # navs.zip: nav meshes, flat.
+    _zip(lib.DIST / "navs.zip", [(p, p.name) for p in navs])
+
+    # geometry.zip: collision meshes for line-of-sight, flat.
+    _zip(lib.DIST / "geometry.zip", [(p, p.name) for p in meshes])
+
+    if map_data.exists():
+        (lib.DIST / "map_data.json").write_bytes(map_data.read_bytes())
+
+    artifacts = {
+        p.name: {"sha256": _sha256(p), "bytes": p.stat().st_size}
+        for p in sorted(lib.DIST.glob("*.zip"))
+    }
+    manifest = {
+        "release_key": key,              # what the release is tagged with (= client_version)
+        "client_version": versions["client_version"],
+        "server_version": versions["server_version"],
+        "patch_version": versions["patch_version"],
+        "source_revision": versions["source_revision"],
+        "version_date": versions["version_date"],  # Valve's build date (steam.inf)
+        "version_time": versions["version_time"],
+        "buildid": versions["buildid"],  # Steam depot build (null on local runs)
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "maps": sorted({p.stem for p in radars + navs + meshes}),
+        "artifacts": artifacts,
+        "map_count": len(radars),
+        "nav_count": len(navs),
+        "mesh_count": len(meshes),
+    }
+    (lib.DIST / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
+
+    lib.log(
+        f"packaged {len(radars)} radars, {len(navs)} navs, {len(meshes)} meshes "
+        f"for ClientVersion {key} (buildid {versions['buildid']}, "
+        f"SourceRevision {versions['source_revision']})"
+    )
+    print(key)  # so CI can capture the release tag
+    return key
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--version", help="override the release key (default: steam.inf ClientVersion)")
+    args = ap.parse_args()
+    package(args.version)
+
+
+if __name__ == "__main__":
+    main()

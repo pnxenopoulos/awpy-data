@@ -1,0 +1,112 @@
+name: Build map assets
+
+# Builds the CS2 map asset bundle (radar images, nav meshes, map_data) and
+# publishes a GitHub Release pinned to the game's ClientVersion (steam.inf).
+#
+# The Steam build id is read from steamcmd *before* installing the game and used
+# as the change-gate (a `build-<buildid>` git tag marks each processed build), so
+# scheduled runs are a cheap no-op unless CS2 shipped a new build. The release
+# itself is tagged with ClientVersion, which is only readable post-install. CS2
+# installs anonymously -- no Steam account or secrets required.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 1 * * *" # daily; no-op unless the build id changed
+
+permissions:
+  contents: write # create releases
+
+env:
+  S2V_VERSION: "19.2"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.28"
+
+      - name: Set up Python
+        run: uv python install 3.11
+
+      - name: Setup SteamCMD
+        uses: andriivitiv/setup-steamcmd@v1
+
+      - name: Determine CS2 build id
+        id: ver
+        run: echo "buildid=$(uv run python scripts/game_version.py --key)" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if this Steam build was already processed
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Gate on buildid (the only value readable before the multi-GB install).
+          # A `build-<buildid>` git tag records each build we've already handled.
+          if gh api "repos/${{ github.repository }}/git/ref/tags/build-${{ steps.ver.outputs.buildid }}" >/dev/null 2>&1; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Steam build ${{ steps.ver.outputs.buildid }} already processed; nothing to do."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # # A full CS2 install is large; Linux runners need extra room.
+      # - name: Free disk space
+      #   if: steps.gate.outputs.changed == 'true'
+      #   uses: jlumbroso/free-disk-space@main
+      #   with:
+      #     tool-cache: true
+
+      - name: Install CS2
+        if: steps.gate.outputs.changed == 'true'
+        run: uv run python scripts/fetch_game_files.py
+
+      - name: Install Source2Viewer-CLI
+        if: steps.gate.outputs.changed == 'true'
+        run: bash scripts/install_tools.sh
+
+      - name: Extract, build, package
+        id: pkg
+        if: steps.gate.outputs.changed == 'true'
+        env:
+          LATEST_PATCH_ID: ${{ steps.ver.outputs.buildid }}
+        run: |
+          uv run python scripts/extract_assets.py
+          uv run python scripts/build_map_data.py
+          uv run python scripts/process_geometry.py
+          # package_release prints the release key (ClientVersion) on stdout.
+          key="$(uv run python scripts/package_release.py)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "Release key (ClientVersion): $key"
+
+      - name: Publish release
+        if: steps.gate.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CV="${{ steps.pkg.outputs.key }}"
+          FILES=".work/dist/images.zip .work/dist/navs.zip .work/dist/geometry.zip .work/dist/map_data.json .work/dist/manifest.json"
+          if gh release view "$CV" >/dev/null 2>&1; then
+            # Same ClientVersion, new Steam build: refresh the assets in place.
+            gh release upload "$CV" $FILES --clobber
+          else
+            gh release create "$CV" \
+              --title "CS2 client $CV" \
+              --notes "Map assets for CS2 ClientVersion $CV (Steam build ${{ steps.ver.outputs.buildid }})." \
+              $FILES
+          fi
+
+      - name: Record processed build
+        if: steps.gate.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Mark this Steam build done so the gate skips it next run.
+          gh api --method POST "repos/${{ github.repository }}/git/refs" \
+            -f ref="refs/tags/build-${{ steps.ver.outputs.buildid }}" \
+            -f sha="${{ github.sha }}" || echo "marker tag already exists"
