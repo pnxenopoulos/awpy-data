@@ -311,16 +311,17 @@ Only stdlib Python (3.11+) is required; the two tools do the rest.
 schedule (and on demand):
 
 1. **Read the Steam `buildid`** from `steamcmd app_info_print` — no download yet.
-2. **Gate**: if a `build-<buildid>` git tag exists, this build was already
-   processed — stop. (`buildid` is the only value readable before the multi-GB
-   install, so it's the gate; the release itself is tagged by `ClientVersion`,
-   which is only known post-install.) Scheduled runs are therefore a cheap no-op
-   until Valve ships an update.
+2. **Gate**: compare it to the `buildid` recorded in the latest release's
+   `manifest.json`; if they match, this build is already released — stop.
+   (`buildid` is the only value readable before the multi-GB install; the release
+   is tagged by `ClientVersion`, known only post-install, and carries the
+   `buildid` in its manifest — so no separate marker tag is needed.) Scheduled
+   runs are therefore a cheap no-op until Valve ships an update.
 3. **On a new build**: install CS2 anonymously, extract, build `map_data`,
-   process geometry, package, `gh release create` the artifacts under the
-   `ClientVersion` tag, and push the `build-<buildid>` marker so the gate skips it
-   next time. (A `free-disk-space` step is included but commented out — enable it
-   if a runner runs short; a full CS2 install is large and hosted Linux runners
+   process geometry, package, and `gh release create` the artifacts under the
+   `ClientVersion` tag (title `awpy-data-<ClientVersion>`). (A `free-disk-space`
+   step is included but commented out — enable it if a runner runs short; a full
+   CS2 install is large and hosted Linux runners
    start tight.)
 
 No secrets are needed — anonymous steamcmd and the built-in `GITHUB_TOKEN` cover

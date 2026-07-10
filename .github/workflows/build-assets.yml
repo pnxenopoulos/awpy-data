@@ -3,11 +3,12 @@ name: Build awpy-data
 # Builds the CS2 map asset bundle (radar images, nav meshes, map_data) and
 # publishes a GitHub Release pinned to the game's ClientVersion (steam.inf).
 #
-# The Steam build id is read from steamcmd *before* installing the game and used
-# as the change-gate (a `build-<buildid>` git tag marks each processed build), so
-# scheduled runs are a cheap no-op unless CS2 shipped a new build. The release
-# itself is tagged with ClientVersion, which is only readable post-install. CS2
-# installs anonymously -- no Steam account or secrets required.
+# The Steam build id is read from steamcmd *before* installing the game and
+# compared to the buildid recorded in the latest release's manifest, so scheduled
+# runs are a cheap no-op unless CS2 shipped a new build. The release is tagged
+# with ClientVersion (only readable post-install) and records the buildid in its
+# manifest -- so no second "marker" tag is needed. CS2 installs anonymously; no
+# Steam account or secrets required.
 
 on:
   workflow_dispatch:
@@ -41,16 +42,24 @@ jobs:
         id: ver
         run: echo "buildid=$(uv run python scripts/game_version.py --key)" >> "$GITHUB_OUTPUT"
 
-      - name: Skip if this Steam build was already processed
+      - name: Skip if this Steam build was already released
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Gate on buildid (the only value readable before the multi-GB install).
-          # A `build-<buildid>` git tag records each build we've already handled.
-          if gh api "repos/${{ github.repository }}/git/ref/tags/build-${{ steps.ver.outputs.buildid }}" >/dev/null 2>&1; then
+          # Gate on buildid (the only value readable before the multi-GB install)
+          # by comparing it to the buildid in the latest release's manifest.json.
+          # No marker tag needed -- the release itself carries the buildid.
+          latest=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')
+          prev=""
+          if [ -n "$latest" ]; then
+            gh release download "$latest" -p manifest.json -O prev-manifest.json 2>/dev/null \
+              && prev=$(jq -r '.buildid // empty' prev-manifest.json)
+            rm -f prev-manifest.json
+          fi
+          if [ "$prev" = "${{ steps.ver.outputs.buildid }}" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "Steam build ${{ steps.ver.outputs.buildid }} already processed; nothing to do."
+            echo "Steam build ${{ steps.ver.outputs.buildid }} already released as $latest; nothing to do."
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
@@ -96,17 +105,7 @@ jobs:
             gh release upload "$CV" $FILES --clobber
           else
             gh release create "$CV" \
-              --title "CS2 client $CV" \
+              --title "awpy-data-$CV" \
               --notes "Map assets for CS2 ClientVersion $CV (Steam build ${{ steps.ver.outputs.buildid }})." \
               $FILES
           fi
-
-      - name: Record processed build
-        if: steps.gate.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Mark this Steam build done so the gate skips it next run.
-          gh api --method POST "repos/${{ github.repository }}/git/refs" \
-            -f ref="refs/tags/build-${{ steps.ver.outputs.buildid }}" \
-            -f sha="${{ github.sha }}" || echo "marker tag already exists"
