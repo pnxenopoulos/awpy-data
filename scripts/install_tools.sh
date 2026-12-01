@@ -10,7 +10,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOOLS_DIR="${AWPY_DATA_TOOLS:-$ROOT/tools}"
-S2V_VERSION="${S2V_VERSION:-19.2}"
+S2V_VERSION="${S2V_VERSION:-21.2}"
 
 mkdir -p "$TOOLS_DIR"
 cd "$TOOLS_DIR"

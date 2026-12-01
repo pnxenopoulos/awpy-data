@@ -55,6 +55,11 @@ can match on whichever they have:
 | `buildid` | Steam depot build (steamcmd); `null` on local runs | `24134959` |
 | `generated_at` | when *this* bundle was built (UTC) | `2026-07-10T…` |
 
+`maps` is the union of map names across the archives, not a promise that each
+map has every asset. Read `artifacts["geometry.zip"]["maps"]` to find maps with
+visibility geometry. The entries for `navs.zip` and `images.zip` list their maps
+in the same way; lower-level radars count under the base map.
+
 Releases are pinned to `ClientVersion` because it's always readable from an
 install (no steamcmd needed) and is the human-facing game version. The
 `SourceRevision` and `buildid` are recorded alongside it for finer-grained or
@@ -159,7 +164,7 @@ things:
 
 Materials are kept on the geometry export (`--gltf_export_materials`) because the
 occluder filter downstream keys off the physics material names. A per-map failure
-is logged and skipped, not fatal — one bad map doesn't sink the run.
+is logged so extraction can continue. A missing required mesh blocks publication.
 
 ### `build_map_data.py` — the coordinate table and artifact tree
 
@@ -211,7 +216,9 @@ and `manifest.json`. The manifest records every version identifier
 (`client_version`, `server_version`, `patch_version`, `source_revision`,
 `version_date`/`version_time`, and `buildid`), a UTC `generated_at` timestamp, the
 map list, and each zip's `sha256` and size. It prints the key on stdout so CI can
-capture it as the release tag.
+capture it as the release tag. Use `--release` to check the finished
+`geometry.zip` for all required visibility maps before publishing. Partial
+local builds can omit that flag. Both modes check mesh headers, counts and sizes.
 
 ### `pipeline.py` — run it all
 
@@ -328,9 +335,20 @@ No secrets are needed — anonymous steamcmd and the built-in `GITHUB_TOKEN` cov
 everything. If disk space ever proves insufficient, switch the job to a
 self-hosted runner with CS2 installed and pass `--cs2-dir` (skipping fetch).
 
+To repair the current release without waiting for a new Steam build, run:
+
+```sh
+gh workflow run build-assets.yml --ref main -f force_rebuild=true
+```
+
+This bypasses only the unchanged-build check. It builds from the current Steam
+install, checks the archive, and replaces the assets if the ClientVersion tag
+already exists. It does not rebuild historical versions. After replacement,
+refresh a cached copy with `awpy.data.update(version=CLIENT_VERSION, force=True)`.
+
 ## Coordinates & conventions
 
-- Geometry coordinates **pass through unchanged**: VRF 19.x exports physics in
+- Geometry coordinates **pass through unchanged**: the physics mesh stores positions in
   **Hammer units, Z-up** — the same frame as demo world positions — so no
   transform is applied.
 - `map_data.json` carries each map's overview transform; Awpy uses it to project

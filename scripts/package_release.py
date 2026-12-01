@@ -25,10 +25,21 @@ import datetime as dt
 import hashlib
 import json
 import os
+import struct
 import zipfile
 from pathlib import Path
 
 import lib
+from process_geometry import MAGIC, VERSION
+
+# Visibility maps shipped in the last complete Inferno release (2000946).
+# Change this contract explicitly if Valve removes a supported map.
+REQUIRED_GEOMETRY = frozenset("""
+    ar_baggage ar_pool_day ar_shoots ar_shoots_night cs_italy cs_office
+    de_ancient de_ancient_night de_anubis de_cache de_debris de_dust2
+    de_eldorado de_inferno de_mirage de_nuke de_overpass de_poseidon
+    de_train de_vertigo rush_001
+""".split())
 
 
 def gather_versions() -> dict[str, str | None]:
@@ -74,7 +85,31 @@ def _zip(dst: Path, members: list[tuple[Path, str]]) -> None:
             z.write(path, arcname)
 
 
-def package(version: str | None = None) -> str:
+def geometry_maps(path: Path, required: frozenset[str]) -> list[str]:
+    """Check the flat archive that Awpy reads, not just its input files."""
+    maps = []
+    header = struct.Struct("<4sIII")
+    with zipfile.ZipFile(path) as archive:
+        for member in archive.infolist():
+            name = Path(member.filename)
+            if name.name != member.filename or name.suffix != ".mesh":
+                raise ValueError(f"{path.name}: unexpected member {member.filename!r}")
+            with archive.open(member) as stream:
+                data = stream.read(header.size)
+            if len(data) != header.size:
+                raise ValueError(f"{name}: missing AWMH header")
+            magic, version, vertices, triangles = header.unpack(data)
+            if (magic != MAGIC or version != VERSION or not vertices or not triangles
+                    or member.file_size != header.size + 12 * (vertices + triangles)):
+                raise ValueError(f"{name}: invalid or empty AWMH mesh")
+            maps.append(name.stem)
+    missing = required.difference(maps)
+    if missing:
+        raise ValueError(f"{path.name}: missing required meshes: {', '.join(sorted(missing))}")
+    return sorted(maps)
+
+
+def package(version: str | None = None, *, release: bool = False) -> str:
     versions = gather_versions()
     key = resolve_key(versions, version)
     if not lib.BUILD.exists():
@@ -87,8 +122,6 @@ def package(version: str | None = None) -> str:
     base_radars = [p for p in radars if not p.stem.endswith("_lower")]
     navs = sorted((lib.BUILD / "nav").glob("*.nav"))
     meshes = sorted((lib.BUILD / "geometry").glob("*.mesh"))
-    # The map roster is the union of map names across asset types.
-    maps = sorted({p.stem for p in base_radars + navs + meshes})
     map_data = lib.BUILD / "map_data.json"
 
     # images.zip: per-map image sets. radars/ today; the flat top level leaves
@@ -101,12 +134,21 @@ def package(version: str | None = None) -> str:
     # geometry.zip: collision meshes for line-of-sight, flat.
     _zip(lib.DIST / "geometry.zip", [(p, p.name) for p in meshes])
 
+    by_archive = {
+        "images.zip": sorted(p.stem for p in base_radars),
+        "navs.zip": sorted(p.stem for p in navs),
+        "geometry.zip": geometry_maps(lib.DIST / "geometry.zip",
+                                      REQUIRED_GEOMETRY if release else frozenset()),
+    }
+    maps = sorted(set().union(*by_archive.values()))
+
     if map_data.exists():
         (lib.DIST / "map_data.json").write_bytes(map_data.read_bytes())
 
     artifacts = {
-        p.name: {"sha256": _sha256(p), "bytes": p.stat().st_size}
-        for p in sorted(lib.DIST.glob("*.zip"))
+        name: {"sha256": _sha256(lib.DIST / name), "bytes": (lib.DIST / name).stat().st_size,
+               "maps": members}
+        for name, members in by_archive.items()
     }
     manifest = {
         "release_key": key,              # what the release is tagged with (= client_version)
@@ -135,8 +177,9 @@ def package(version: str | None = None) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", help="override the release key (default: steam.inf ClientVersion)")
+    ap.add_argument("--release", action="store_true", help="require all supported visibility maps")
     args = ap.parse_args()
-    package(args.version)
+    package(args.version, release=args.release)
 
 
 if __name__ == "__main__":
