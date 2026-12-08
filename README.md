@@ -39,7 +39,9 @@ only what it needs:
 | `images.zip` | `radars/<map>.png` per map, plus `radars/<map>_lower.png` for multi-level maps (Nuke, Vertigo, Train) |
 | `navs.zip` | `<map>.nav` — raw nav-mesh bytes, flat |
 | `geometry.zip` | `<map>.mesh` — decimated collision geometry for line-of-sight (Awpy `AWMH` format), flat |
+| `movement.zip` | `<map>.movement` contains full-resolution static world collision for player movement (Awpy `AWMV` format). |
 | `map_data.json` | Per-map world→radar transform (`pos_x`, `pos_y`, `scale`, `rotate`, `zoom`, …) — the one canonical copy, at the release root |
+| `callouts.json` | In-game place names and convex hulls from each map's `env_cs_place` entities. An empty list means the map has no place volumes. |
 | `manifest.json` | Version identifiers + map list + per-zip `sha256`/size (see below) |
 
 The `manifest.json` records every version identifier for the build, so consumers
@@ -67,6 +69,11 @@ demo-side matching.
 
 ## How it works
 
+Run `python3 scripts/build_callouts.py --cs2-dir "/path/to/CS2"` to build the
+callout file on its own. Each map lists its hulls in entity order. Each hull has a
+`name` and a list of world-space `planes`. A point is inside when
+`nx*x + ny*y + nz*z <= distance` for every plane `[nx, ny, nz, distance]`.
+
 Five stages turn a game install into that bundle:
 
 ```
@@ -77,7 +84,7 @@ fetch  ──▶  extract  ──▶  map_data  ──▶  geometry  ──▶  
 | --- | --- | --- |
 | **fetch** | `fetch_game_files.py` | Install CS2 anonymously via steamcmd, or point at a local install |
 | **extract** | `extract_assets.py` | Discover every map; pull radar, nav, overview, and `world_physics` glTF out of the VPKs |
-| **map_data** | `build_map_data.py` | Parse overviews → `map_data.json`; assemble the radar/nav artifact tree |
+| **map_data** | `build_map_data.py`, `build_callouts.py` | Read overview transforms and named places. Assemble the radar and nav files. |
 | **geometry** | `process_geometry.py` | glTF → occluder-filtered, welded, decimated `.mesh` |
 | **package** | `package_release.py` | Zip per asset type + write `manifest.json` |
 
@@ -174,8 +181,7 @@ overview files. `map_data_from_overview()` pulls out `pos_x`, `pos_y`, `scale`,
 radar pixels — and passes through a `verticalsections` block when present
 (multi-level maps like Nuke and Vertigo). `build()` discovers the maps that were
 extracted, **recreates** the `build/` tree (radars + nav copied in), and writes
-`build/map_data.json`. Because it recreates `build/`, it must run **before** the
-geometry stage writes meshes into it.
+`build/map_data.json`. Run this script before you build callouts or collision meshes.
 
 ### `process_geometry.py` — glTF → compact line-of-sight mesh
 
@@ -191,9 +197,14 @@ and texcoords; visibility needs only positions, and only the real occluders. So:
 4. **decimate** by vertex clustering (unless `--no-decimate`); and
 5. **write** a compact little-endian binary.
 
-`batch()` converts every `extracted/geometry/*.glb` into
-`build/geometry/<map>.mesh`. See [Collision meshes](#collision-meshes) for the
-why and the numbers. The `AWMH` layout:
+`batch()` converts each physics export into two files. The visibility file is
+`build/geometry/<map>.mesh`. The movement file is
+`build/movement/<map>.movement`. The movement file keeps the
+original triangle positions, including player clips and glass. It excludes
+the grenade-only clip group. It uses the mesh layout below with the magic bytes
+`AWMV`. To build one movement file, supply `--input`, `--output`, and `--movement`.
+
+The visibility file uses the following `AWMH` layout.
 
 ```
 magic    4 bytes  b"AWMH"
@@ -211,13 +222,13 @@ the magic + version, so a layout change fails loudly rather than silently.
 
 Resolves the release key — the `steam.inf` `ClientVersion` (override with
 `--version`) — then produces the release files under `dist/`: `images.zip`
-(`radars/<map>.png`), `navs.zip`, `geometry.zip`, the standalone `map_data.json`,
+(`radars/<map>.png`), `navs.zip`, `geometry.zip`, `movement.zip`, `map_data.json`, `callouts.json`,
 and `manifest.json`. The manifest records every version identifier
 (`client_version`, `server_version`, `patch_version`, `source_revision`,
 `version_date`/`version_time`, and `buildid`), a UTC `generated_at` timestamp, the
 map list, and each zip's `sha256` and size. It prints the key on stdout so CI can
 capture it as the release tag. Use `--release` to check the finished
-`geometry.zip` for all required visibility maps before publishing. Partial
+`geometry.zip` and `movement.zip` for all required collision maps before publishing. Partial
 local builds can omit that flag. Both modes check mesh headers, counts and sizes.
 
 ### `pipeline.py` — run it all
@@ -252,9 +263,11 @@ Everything intermediate lands under `.work/` (git-ignored; move it with
 │   ├── radars/<map>.png
 │   ├── nav/<map>.nav
 │   ├── geometry/<map>.mesh
-│   └── map_data.json
+│   ├── movement/<map>.movement
+│   ├── map_data.json
+│   └── callouts.json
 └── dist/                # the release bundle (images.zip, navs.zip, geometry.zip,
-                         #   map_data.json, manifest.json)
+                         #   movement.zip, map_data.json, callouts.json, manifest.json)
 ```
 
 ## Collision meshes

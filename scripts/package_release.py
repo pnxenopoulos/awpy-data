@@ -6,7 +6,9 @@ asset type, so consumers download only what they need):
     dist/images.zip     # radars/<map>.png
     dist/navs.zip       # <map>.nav
     dist/geometry.zip   # <map>.mesh
+    dist/movement.zip   # <map>.movement, full-resolution player collision
     dist/map_data.json  # the one canonical coordinate table, at the root
+    dist/callouts.json  # world-space planes for named places, by map
     dist/manifest.json  # version identifiers + per-file sha256 + map list
 
 Releases are pinned to the game's **ClientVersion** (from steam.inf), with the
@@ -30,7 +32,7 @@ import zipfile
 from pathlib import Path
 
 import lib
-from process_geometry import MAGIC, VERSION
+from process_geometry import MAGIC, MOVEMENT_MAGIC, VERSION
 
 # Visibility maps shipped in the last complete Inferno release (2000946).
 # Change this contract explicitly if Valve removes a supported map.
@@ -85,23 +87,24 @@ def _zip(dst: Path, members: list[tuple[Path, str]]) -> None:
             z.write(path, arcname)
 
 
-def geometry_maps(path: Path, required: frozenset[str]) -> list[str]:
+def geometry_maps(path: Path, required: frozenset[str], *, suffix: str = ".mesh",
+                  expected_magic: bytes = MAGIC) -> list[str]:
     """Check the flat archive that Awpy reads, not just its input files."""
     maps = []
     header = struct.Struct("<4sIII")
     with zipfile.ZipFile(path) as archive:
         for member in archive.infolist():
             name = Path(member.filename)
-            if name.name != member.filename or name.suffix != ".mesh":
+            if name.name != member.filename or name.suffix != suffix:
                 raise ValueError(f"{path.name}: unexpected member {member.filename!r}")
             with archive.open(member) as stream:
                 data = stream.read(header.size)
             if len(data) != header.size:
-                raise ValueError(f"{name}: missing AWMH header")
+                raise ValueError(f"{name}: missing mesh header")
             magic, version, vertices, triangles = header.unpack(data)
-            if (magic != MAGIC or version != VERSION or not vertices or not triangles
+            if (magic != expected_magic or version != VERSION or not vertices or not triangles
                     or member.file_size != header.size + 12 * (vertices + triangles)):
-                raise ValueError(f"{name}: invalid or empty AWMH mesh")
+                raise ValueError(f"{name}: invalid or empty mesh (expected {expected_magic.decode()})")
             maps.append(name.stem)
     missing = required.difference(maps)
     if missing:
@@ -140,8 +143,13 @@ def package(version: str | None = None, *, release: bool = False) -> str:
         "geometry.zip": geometry_maps(lib.DIST / "geometry.zip",
                                       REQUIRED_GEOMETRY if release else frozenset()),
     }
-    maps = sorted(set().union(*by_archive.values()))
-
+    movement = sorted((lib.BUILD / "movement").glob("*.movement"))
+    if movement or release:
+        archive = lib.DIST / "movement.zip"
+        _zip(archive, [(p, p.name) for p in movement])
+        required = frozenset(by_archive["geometry.zip"]) if release else frozenset()
+        by_archive[archive.name] = geometry_maps(archive, required, suffix=".movement",
+                                                 expected_magic=MOVEMENT_MAGIC)
     if map_data.exists():
         (lib.DIST / "map_data.json").write_bytes(map_data.read_bytes())
 
@@ -150,6 +158,17 @@ def package(version: str | None = None, *, release: bool = False) -> str:
                "maps": members}
         for name, members in by_archive.items()
     }
+    callouts = lib.BUILD / "callouts.json"
+    if callouts.is_file():
+        callout_maps = sorted(json.loads(callouts.read_bytes()))
+        if release and not set(by_archive["geometry.zip"]) <= set(callout_maps):
+            raise ValueError("callouts.json is missing one or more geometry maps")
+        (lib.DIST / callouts.name).write_bytes(callouts.read_bytes())
+        artifacts[callouts.name] = {"sha256": _sha256(callouts), "bytes": callouts.stat().st_size,
+                                   "maps": callout_maps}
+    elif release:
+        raise ValueError("missing callouts.json")
+    maps = sorted({name for asset in artifacts.values() for name in asset["maps"]})
     manifest = {
         "release_key": key,              # what the release is tagged with (= client_version)
         "client_version": versions["client_version"],

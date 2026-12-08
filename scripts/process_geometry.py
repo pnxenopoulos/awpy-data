@@ -1,4 +1,7 @@
-"""Turn a Source2Viewer glTF (.glb) physics export into a compact Awpy mesh.
+"""Build Awpy visibility and movement meshes from Source2Viewer glTF exports.
+
+Movement files use the AWMV header. They keep full-resolution world geometry,
+including player clips and glass. Use --movement to convert a single input.
 
 VRF exports ``world_physics`` (with ``--gltf_export_materials``) as a fully
 unwelded triangle soup carrying POSITION + NORMAL + TEXCOORD, grouped into
@@ -48,6 +51,10 @@ from pathlib import Path
 import lib
 
 MAGIC = b"AWMH"
+MOVEMENT_MAGIC = b"AWMV"
+# Keep world solids, glass, player clips, and unknown collision groups.
+# VRF labels meshes that only block grenades with the csgo_grenadeclip group.
+MOVEMENT_DROP = ("physics_csgo_grenadeclip_material",)
 VERSION = 1
 
 # A material is a non-occluder (dropped) if its name contains any of these.
@@ -202,18 +209,18 @@ def decimate(verts: array, tris: array, grid: float) -> tuple[array, array]:
     return new_verts, new_tris
 
 
-def write_mesh(path: Path, verts: array, tris: array) -> tuple[int, int]:
+def write_mesh(path: Path, verts: array, tris: array, magic: bytes = MAGIC) -> tuple[int, int]:
     n_verts = len(verts) // 3
     n_tris = len(tris) // 3
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as f:
-        f.write(struct.pack("<4sIII", MAGIC, VERSION, n_verts, n_tris))
+        f.write(struct.pack("<4sIII", magic, VERSION, n_verts, n_tris))
         f.write(verts.tobytes())
         f.write(tris.tobytes())
     return n_verts, n_tris
 
 
-def convert(inp: Path, out: Path, drop: tuple[str, ...], grid: float | None) -> None:
+def convert(inp: Path, out: Path, drop: tuple[str, ...], grid: float | None, *, magic: bytes = MAGIC) -> None:
     gltf, binary = load_glb(inp)
     verts, tris, stats = weld(gltf, binary, drop)
     welded_tris = len(tris) // 3
@@ -221,10 +228,10 @@ def convert(inp: Path, out: Path, drop: tuple[str, ...], grid: float | None) -> 
     if grid:
         verts, tris = decimate(verts, tris, grid)
 
-    n_verts, n_tris = write_mesh(out, verts, tris)
+    n_verts, n_tris = write_mesh(out, verts, tris, magic)
 
     dropped_total = sum(stats["dropped"].values())
-    lib.log(f"{inp.name}: {stats['in_tris']} tris in, dropped {dropped_total} non-occluders")
+    lib.log(f"{inp.name}: {stats['in_tris']} input triangles, dropped {dropped_total}")
     for name, n in stats["dropped"].most_common():
         lib.log(f"    drop {name}: {n}")
     reduce = f", decimated to {n_tris} ({n_tris / welded_tris:.0%})" if grid else ""
@@ -245,6 +252,7 @@ def main() -> None:
     ap.add_argument("--grid", type=float, default=DEFAULT_GRID,
                     help="decimation cell size in Hammer units")
     ap.add_argument("--no-decimate", action="store_true", help="keep full resolution")
+    ap.add_argument("--movement", action="store_true", help="write player collision for a single input")
     args = ap.parse_args()
     drop = tuple(s.lower() for s in args.drop)
     grid = None if args.no_decimate else args.grid
@@ -252,16 +260,22 @@ def main() -> None:
     if args.input:
         if not args.output:
             raise SystemExit("--input requires --output")
-        convert(args.input, args.output, drop, grid)
+        if args.movement:
+            convert(args.input, args.output, MOVEMENT_DROP, None, magic=MOVEMENT_MAGIC)
+        else:
+            convert(args.input, args.output, drop, grid)
         return
-
+    if args.movement:
+        ap.error("--movement requires --input and --output")
     batch(drop, grid)
 
 
 def batch(drop: tuple[str, ...] = DROP_SUBSTRINGS, grid: float | None = DEFAULT_GRID) -> None:
-    """Convert every EXTRACTED/geometry/*.glb into BUILD/geometry/<map>.mesh."""
+    """Build the visibility mesh and the full-resolution movement mesh for each map."""
     for glb in sorted((lib.EXTRACTED / "geometry").glob("*.glb")):
         convert(glb, lib.BUILD / "geometry" / f"{glb.stem}.mesh", drop, grid)
+        convert(glb, lib.BUILD / "movement" / f"{glb.stem}.movement", MOVEMENT_DROP, None,
+                magic=MOVEMENT_MAGIC)
 
 
 if __name__ == "__main__":

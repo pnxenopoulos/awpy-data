@@ -45,3 +45,24 @@ class ReleasePackageTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaisesRegex(ValueError, "de_inferno.mesh"):
                 mesh.write_bytes(data)
                 release.package("test")
+
+    def test_movement_archive_preserves_player_collision_type(self):
+        folder = self.build / "movement"
+        folder.mkdir()
+        mesh = folder / "de_mirage.movement"
+        payload = struct.pack("<4sIII9f3I", b"AWMV", 1, 3, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2)
+        mesh.write_bytes(payload)
+        release.package("test")
+        manifest = json.loads((self.dist / "manifest.json").read_bytes())
+        self.assertEqual(manifest["artifacts"]["movement.zip"]["maps"], ["de_mirage"])
+        mesh.write_bytes(b"AWMH" + payload[4:])
+        with self.assertRaisesRegex(ValueError, "de_mirage.movement"):
+            release.package("test")
+
+    def test_packages_the_callout_file_and_lists_its_maps(self):
+        data = b'{"de_anubis":[]}'
+        (self.build / "callouts.json").write_bytes(data)
+        release.package("test")
+        self.assertEqual((self.dist / "callouts.json").read_bytes(), data)
+        manifest = json.loads((self.dist / "manifest.json").read_bytes())
+        self.assertEqual(manifest["artifacts"]["callouts.json"]["maps"], ["de_anubis"])

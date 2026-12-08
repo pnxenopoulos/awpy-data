@@ -24,6 +24,7 @@ import argparse
 from pathlib import Path
 
 import lib
+import build_callouts
 import build_map_data
 import extract_assets
 import fetch_game_files
@@ -61,6 +62,7 @@ def main() -> None:
     # map_data + radar/nav tree first (this recreates BUILD), then meshes into it.
     if not args.skip_mapdata:
         build_map_data.build()
+        build_callouts.build(cs2, args.maps)
     if not args.skip_geometry:
         grid = None if args.no_decimate else args.grid
         process_geometry.batch(grid=grid)

@@ -102,6 +102,7 @@ jobs:
         run: |
           uv run python scripts/extract_assets.py
           uv run python scripts/build_map_data.py
+          uv run python scripts/build_callouts.py
           uv run python scripts/process_geometry.py
           # package_release prints the release key (ClientVersion) on stdout.
           key="$(uv run python scripts/package_release.py --release)"
@@ -114,7 +115,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           CV="${{ steps.pkg.outputs.key }}"
-          FILES=".work/dist/images.zip .work/dist/navs.zip .work/dist/geometry.zip .work/dist/map_data.json .work/dist/manifest.json"
+          FILES=".work/dist/images.zip .work/dist/navs.zip .work/dist/geometry.zip .work/dist/movement.zip .work/dist/map_data.json .work/dist/callouts.json .work/dist/manifest.json"
           if gh release view "$CV" >/dev/null 2>&1; then
             # Same ClientVersion, new Steam build: refresh the assets in place.
             gh release upload "$CV" $FILES --clobber
